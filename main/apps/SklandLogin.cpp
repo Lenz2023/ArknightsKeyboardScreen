@@ -245,7 +245,7 @@ static bool takeLoginResult(LoginResult &out) {
 
 static bool loginWorkerIdle() {
     portENTER_CRITICAL(&loginMux);
-    const bool idle = !loginWorkerBusy;
+    const bool idle = !loginWorkerBusy && !loginReqReady;
     portEXIT_CRITICAL(&loginMux);
     return idle;
 }
@@ -344,6 +344,7 @@ void AppSklandLogin::loop() {
             break;
         case kLoginQrFailed:
             waiting = false;
+            lastQrAt = millis();
             setStatus("二维码获取失败，稍后重试");
             break;
         case kLoginPollPending:
@@ -375,7 +376,8 @@ void AppSklandLogin::loop() {
         if (!loggedIn && !savedToken.isEmpty() && now - lastRestoreAt >= 30000) {
             lastRestoreAt = now;
             queueLoginOp(kLoginRestore, nullptr, savedToken.c_str());
-        } else if (!loggedIn && savedToken.isEmpty() && (!waiting || now - lastQrAt >= kRefreshMs)) {
+        } else if (!loggedIn && savedToken.isEmpty() &&
+                   ((!waiting && (lastQrAt == 0 || now - lastQrAt >= 8000)) || (waiting && now - lastQrAt >= kRefreshMs))) {
             lastQrAt = now;
             queueLoginOp(kLoginCreateQr);
         } else if (!loggedIn && waiting && now - lastPollAt >= kPollMs) {
@@ -404,6 +406,7 @@ void AppSklandLogin::destroy() {
     qrCard = nullptr;
     title = nullptr;
     statusLabel = nullptr;
+    screenRoot = nullptr;
     scanId = "";
     waiting = false;
     loggedIn = false;

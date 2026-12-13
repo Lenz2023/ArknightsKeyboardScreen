@@ -22,13 +22,19 @@ constexpr const char *kApName = "SKYLOONG 4.0 Screen";
 
 void qrNetworkTask(void *arg) {
     const uint32_t generation = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arg));
+    auto isLive = [&]() {
+        portENTER_CRITICAL(&qrMux);
+        const bool live = (generation == qrGeneration);
+        portEXIT_CRITICAL(&qrMux);
+        return live;
+    };
     WiFi.begin();
     if (WiFi.waitForConnectResult(3000) == WL_CONNECTED) {
-        if (hal.NTPSync()) {
+        if (isLive() && hal.NTPSync()) {
             hal.time_sync = true;
         }
     }
-    if (WiFi.getMode() == WIFI_OFF || (WiFi.getMode() == WIFI_STA && WiFi.isConnected() == false)) {
+    if (isLive() && (WiFi.getMode() == WIFI_OFF || (WiFi.getMode() == WIFI_STA && WiFi.isConnected() == false))) {
         WiFi.mode(WIFI_AP);
         WiFi.softAP(kApName);
     }
@@ -102,15 +108,21 @@ void AppQRCode::setup() {
     hal.UNLOCKLV();
 
     uint32_t generation;
+    bool shouldStart = false;
     portENTER_CRITICAL(&qrMux);
     qrUiBuilt = false;
     qrNetworkDone = false;
-    qrNetworkBusy = true;
+    if (!qrNetworkBusy) {
+        qrNetworkBusy = true;
+        shouldStart = true;
+    }
     generation = qrGeneration;
     portEXIT_CRITICAL(&qrMux);
     // A fresh page entry invalidates nothing; the generation only guards teardown.
-    xTaskCreate(qrNetworkTask, "qr_net", 6144,
-                reinterpret_cast<void *>(static_cast<uintptr_t>(generation)), 2, nullptr);
+    if (shouldStart) {
+        xTaskCreate(qrNetworkTask, "qr_net", 6144,
+                    reinterpret_cast<void *>(static_cast<uintptr_t>(generation)), 2, nullptr);
+    }
 }
 
 void AppQRCode::loop() {

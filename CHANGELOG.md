@@ -1,5 +1,21 @@
 # 更新日志
 
+## 1.2.1 – 2026-12-13
+
+**稳定性修复、性能优化与全项目轻量化**
+
+- **修复天气更新时间一直停留在很久以前**：为 `DS1302` 驱动增加静态递归互斥锁消除多任务并发踩 GPIO 时序；在 `Weather.cpp` 中改为原子提交天气数据与时间戳；`HAL::NTPSync()` 与 Web 校时同步更新系统 UTC 时钟（`settimeofday`）。
+- **RTC 读取提速**：将 `DS1302` 位延时由 `vTaskDelay(1)`（单次阻塞 ~72 ms）优化为 `esp_rom_delay_us(5)`（< 0.4 ms），实测天气更新到时间戳落盘仅 23 ms。
+- **内存与性能轻量化**：
+  - BGM 解码缓冲修正为 `1152` 单声道帧并将任务栈从 32 KB 降至 12 KB，稳态播放走纯整数快速路径；
+  - 移除无用且磨损 NVS 的 `task_app_save`（省 4 KB 内部 RAM）；
+  - 博士页立绘解码缓冲改用 `ps_calloc` 迁至 PSRAM（减少 120 KB 内部 DRAM 峰值压力），退出页面时回收空闲网络线程栈；
+  - 静态 `.bss` 减少 18.3 KB，Wi-Fi + WebServer + BGM + LVGL 全开时内部 SRAM 余量约 120 KB；
+  - `AppHome::loop()` 缩短锁等待时间，实测切页耗时仅 ~9 ms；
+  - `SklandApi` 增加递归锁保护、60 秒 token 缓存与流式 JSON 节流解析。
+- **全面 Bug 修复**：修复串口协议 `pkt.len == 0` 溢出、启动信号量竞态、Web 服务器多个 JSON 堆泄漏与双发响应、`/config_wifi` 缓冲区溢出、`stop_webserver()` 强杀竞态与 AP DNS 未处理、手动配网 `lv_timer` 悬空 UAF、多处未加 `LOCKLV()` 的 LVGL 竞态、博士页误写 `nullptr` 到 LittleFS 及高频重写 Flash 等问题。
+- **构建与刷机包同步**：`CMakeLists.txt` 排除未引用的历史字体与背景源码，网页刷机页（`docs/flasher/`）固件同步至 `1.2.1`。
+
 ## 1.2.0 – 2026-11-23
 
 **新增：场景背景音乐**

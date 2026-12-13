@@ -1,6 +1,5 @@
 #include "A_Config.h"
 
-extern lv_obj_t *ta_debug;
 typedef struct protocol_t
 {
     uint16_t len;
@@ -231,15 +230,19 @@ bool getPkt()
     }
     tmp = tmp << 8;
     tmp |= getByte();
-    if (tmp > 16)
+    if (tmp == 0 || tmp > 16)
     {
         return false;
     }
     pkt.len = tmp;
     pkt.type = getByte();
-    if (pkt.len > 0)
+    if (pkt.len > 1)
     {
-        Serial1.readBytes(pkt.data, pkt.len - 1);
+        const size_t payloadLen = (size_t)(pkt.len - 1);
+        if (Serial1.readBytes(pkt.data, payloadLen) != payloadLen)
+        {
+            return false;
+        }
     }
     if (getByte() != PROTOCOL_ETX)
     {
@@ -271,7 +274,7 @@ void task_protocol(void *pvParameters)
             Serial1.flush(false);
         }
         if(hal.time_sync) {
-            hal.getTime();
+            DS1302_getDateTime(&hal.rtc, &hal.datetime);
             if(hal.datetime.year >= 2023) {
                 protocol_t pkt_send;
                 pkt_send.type = PROTOCOL_TYPE_TIME;
@@ -300,7 +303,7 @@ void task_powerOFF(void *pvParameters)
         {
             if (millis() - last_millis > idle_minutes * 60000UL)
             {
-                hal.goSleep();
+                hal.send_sysctl(EVENT_GOSLEEP);
             }
         }
         delay(1000);
@@ -313,7 +316,7 @@ void protocol_init()
     pinMode(PIN_SERIAL1_RX, INPUT_PULLUP);
     pinMode(PIN_SERIAL1_TX, OUTPUT);
     Serial1.begin(115200, SERIAL_8N1, PIN_SERIAL1_RX, PIN_SERIAL1_TX, false, 1000);
-    xTaskCreatePinnedToCore(task_protocol, "task_protocol", 4096, NULL, 30, NULL, 1);
-    xTaskCreatePinnedToCore(task_powerOFF, "task_poweroff", 4096, NULL, 20, NULL, 1);
+    xTaskCreatePinnedToCore(task_protocol, "task_protocol", 4096, NULL, 8, NULL, 1);
+    xTaskCreatePinnedToCore(task_powerOFF, "task_poweroff", 4096, NULL, 2, NULL, 1);
     last_millis = millis();
 }

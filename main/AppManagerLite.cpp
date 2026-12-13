@@ -33,7 +33,6 @@ void task_app_loop(void *p)
     }
 }
 static uint32_t last_switch_millis = 0xFFFFFFFF;
-static uint8_t last_overflow_appid = 1;     // 上次保存的appid
 void task_app_switch(void *p)
 {
     while (1)
@@ -52,28 +51,13 @@ void AppManagerLite::init(const uint32_t lastAppid)
     if (lastApp != NULL)
     {
         switchApp(lastApp);
-        last_overflow_appid = lastAppid;
     }
     else
     {
         switchApp(1);
-        last_overflow_appid = lastAppid;
     }
     xTaskCreatePinnedToCore(task_app_loop, "task_app_loop", 8192, NULL, 1, NULL, 1);
     xTaskCreatePinnedToCore(task_app_switch, "task_app_switch", 4096, NULL, 4, NULL, 0);
-    xTaskCreate([](void *p)
-                {
-                    while(1)
-                    {
-                        if (millis() - last_switch_millis > 5000)
-                        {
-                            if (last_overflow_appid != last_appid)
-                            {
-                                last_overflow_appid = last_appid;
-                                hal.pref.putInt("last_appid", last_appid);
-                            }
-                        } vTaskDelay(1000);} },
-                "task_app_save", 4096, NULL, 1, NULL);
 }
 void AppManagerLite::switchApp(BaseApp *app)
 {
@@ -112,13 +96,13 @@ void AppManagerLite::switchApp(BaseApp *app)
 void AppManagerLite::loop()
 {
     BaseApp *requested = NULL;
+    xSemaphoreTake(_mutex, portMAX_DELAY);
     if (currentApp != NULL)
     {
-        xSemaphoreTake(_mutex, portMAX_DELAY);
         currentApp->loop();
-        requested = requestedApp;
-        requestedApp = NULL;
-        xSemaphoreGive(_mutex);
     }
+    requested = requestedApp;
+    requestedApp = NULL;
+    xSemaphoreGive(_mutex);
     if (requested != NULL) switchApp(requested);
 }

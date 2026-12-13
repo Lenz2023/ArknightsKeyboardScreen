@@ -10,10 +10,8 @@ extern "C" const char *weatherHomeLocation();
 
 extern "C" const lv_font_t font_rajdhani_16;
 extern "C" const lv_font_t font_rajdhani_32;
-extern "C" const lv_font_t font_rajdhani_40;
 extern "C" uint32_t weatherHomeRevision();
 extern void weatherHomeServiceSetActive(bool active);
-extern const lv_img_dsc_t *weatherImages_s[];
 extern const lv_img_dsc_t *weatherImages_l[];
 
 #if 0 // Removed legacy selectable themes; keep only the unified default UI.
@@ -607,6 +605,7 @@ namespace theme_default
             home_art = nullptr;
         }
         if (home_art_pixels) {
+            lv_img_cache_invalidate_src(&home_art_desc);
             free(home_art_pixels);
             home_art_pixels = nullptr;
         }
@@ -622,6 +621,9 @@ namespace theme_default
         home_art = lv_img_create(screen);
         lv_img_set_src(home_art, &home_art_desc);
         lv_obj_clear_flag(home_art, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        // 保持在背景层（backdrop + tint + veil 共3层）之上、前景控件之下
+        if (lv_obj_get_child_cnt(screen) > 4)
+            lv_obj_move_to_index(home_art, 3);
         applyHomeArtLayout();
         ESP_LOGI("HomeTheme", "home artwork loaded");
     }
@@ -633,6 +635,7 @@ namespace theme_default
             home_art = nullptr;
         }
         if (home_art_pixels) {
+            lv_img_cache_invalidate_src(&home_art_desc);
             free(home_art_pixels);
             home_art_pixels = nullptr;
         }
@@ -640,6 +643,7 @@ namespace theme_default
 
     void setup(lv_obj_t *screen)
     {
+        active_scene_label = nullptr;
         // Base colour plus a small image overscan prevents uncovered LCD edges.
         lv_obj_set_style_bg_color(screen, lv_color_hex(0x25303d), 0);
         lv_obj_set_style_border_width(screen, 0, 0);
@@ -804,18 +808,19 @@ void AppHome::setup()
     hal.LOCKLV();
     theme_default::setup(_appScreen);
     theme_default::loop();
-    theme_default::blinker();
     hal.UNLOCKLV();
     last_home_weather_revision = weatherHomeRevision();
     weatherHomeServiceSetActive(true);
 }
-bool last_is_blinking = false;
 extern SemaphoreHandle_t status_changed;
 void AppHome::loop()
 {
     hal.getTime();
     const uint32_t weatherRevision = weatherHomeRevision();
-    if (hal.datetime.minute != last_minute || weatherRevision != last_home_weather_revision || xSemaphoreTake(status_changed, 500) == pdTRUE)
+    if (hal.datetime.minute != last_minute || weatherRevision != last_home_weather_revision ||
+        artstore::revision() != theme_default::home_art_revision ||
+        artstore::homeLayoutRevision() != theme_default::home_art_layout_revision ||
+        xSemaphoreTake(status_changed, pdMS_TO_TICKS(50)) == pdTRUE)
     {
         last_minute = hal.datetime.minute;
         last_home_weather_revision = weatherRevision;
@@ -824,19 +829,13 @@ void AppHome::loop()
         hal.UNLOCKLV();
         return;
     }
-    if (hal.kb_status.chan_state == 1 || hal.kb_status.chan_state == 2)
-    {
-        hal.LOCKLV();
-        theme_default::blinker();
-        hal.UNLOCKLV();
-    }
-    delay(100);
 }
 
 void AppHome::destroy()
 {
     weatherHomeServiceSetActive(false);
     hal.LOCKLV();
+    atmosphereDetach();
     theme_default::releaseHomeArt();
     hal.UNLOCKLV();
 }

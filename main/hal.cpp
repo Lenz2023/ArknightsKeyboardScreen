@@ -6,6 +6,7 @@
 #include "es8311.h"
 #include "driver/i2s_std.h"
 #include <math.h>
+#include <sys/time.h>
 #include <Wire.h>
 
 #include <TFT_eSPI.h>
@@ -43,41 +44,6 @@ void my_disp_flush(lv_disp_drv_t *disp_drv, const lv_area_t *area, lv_color_t *c
         }
     }
     lv_disp_flush_ready(disp_drv);
-}
-
-const char* getFileSuffix(const char *filename) {
-    const char *dot = strrchr(filename, '.');
-    if (!dot || dot == filename) return "";
-    return dot + 1;
-}
-
-bool hasFileSuffix(const char *filename, const char *suffix) {
-    const char *file_suffix = getFileSuffix(filename);
-    return strcmp(file_suffix, suffix) == 0;
-}
-size_t sizeFile(String path) {
-  File file = LittleFS.open(path, "r", false); 
-  size_t size = file.size();
-  file.close();
-  return size;
-}
-
-uint8_t * readFile(String path) {
-  File file = LittleFS.open(path, "r", false); 
-  uint8_t *buf = (uint8_t *)malloc(file.size());
-  if (buf == NULL) {
-    file.close();
-    return NULL;
-  }
-
-  int bytesRead = file.readBytes((char *)buf, file.size());
-  if (bytesRead != file.size()) {
-    file.close();
-    return NULL;
-  }
-
-  file.close();
-  return buf;
 }
 
 static void keypad_read(lv_indev_drv_t *indev_drv, lv_indev_data_t *data)
@@ -365,7 +331,8 @@ static time_t getNtpTime()
     IPAddress ntpServerIP;
     while (Udp.parsePacket() > 0)
         ;
-    WiFi.hostByName(CONFIG_NTP_ADDR, ntpServerIP);
+    if (!WiFi.hostByName(CONFIG_NTP_ADDR, ntpServerIP))
+        return 0;
     sendNTPpacket(ntpServerIP);
     uint32_t beginWait = millis();
     while (millis() - beginWait < 1500)
@@ -381,6 +348,7 @@ static time_t getNtpTime()
             secsSince1900 |= (unsigned long)NTPpacketBuffer[43];
             return secsSince1900 - 2208988800UL;
         }
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
     return 0;
 }
@@ -394,6 +362,8 @@ bool HAL::NTPSync()
         tm_now = getNtpTime();
         if (tm_now != 0 && tm_now != 0xffffffff)
         {
+            const timeval utcTv = {tm_now, 0};
+            settimeofday(&utcTv, nullptr);
             tm_now += i18n::getNTPOffset();
             tm time_now;
             localtime_r(&tm_now, &time_now);
@@ -797,6 +767,7 @@ void handleTime()
         tv.tv_usec = 0;
         if (tv.tv_sec > 0)
         {
+            settimeofday(&tv, nullptr);
             tv.tv_sec += i18n::getNTPOffset();
             localtime_r(&tv.tv_sec, &newtime);
             hal.setTime(newtime.tm_year + 1900, newtime.tm_mon + 1, newtime.tm_mday, newtime.tm_hour, newtime.tm_min, newtime.tm_sec);
@@ -820,14 +791,25 @@ void parseAppSettings(const char *input)
     if (root == NULL)
     {
         ESP_LOGE("APP", "JSON解析失败");
-        cJSON_Delete(root);
         root = cJSON_Parse(default_app_setting);
+        if (root == NULL)
+            return;
     }
-    strncpy(app_settings_save.remote_ip, cJSON_GetObjectItem(root, "ip")->valuestring, sizeof(app_settings_save.remote_ip) - 1);
-    app_settings_save.remote_port = cJSON_GetObjectItem(root, "port")->valueint;
-    strncpy(app_settings_save.weather_secret, cJSON_GetObjectItem(root, "weather")->valuestring, sizeof(app_settings_save.weather_secret) - 1);
-    strncpy(app_settings_save.weather_city, cJSON_GetObjectItem(root, "city")->valuestring, sizeof(app_settings_save.weather_city) - 1);
-    strncpy(app_settings_save.userdata, cJSON_GetObjectItem(root, "userdata")->valuestring, sizeof(app_settings_save.userdata) - 1);
+    const cJSON *ip = cJSON_GetObjectItem(root, "ip");
+    const cJSON *port = cJSON_GetObjectItem(root, "port");
+    const cJSON *weather = cJSON_GetObjectItem(root, "weather");
+    const cJSON *city = cJSON_GetObjectItem(root, "city");
+    const cJSON *userdata = cJSON_GetObjectItem(root, "userdata");
+    if (cJSON_IsString(ip))
+        strlcpy(app_settings_save.remote_ip, ip->valuestring, sizeof(app_settings_save.remote_ip));
+    if (cJSON_IsNumber(port))
+        app_settings_save.remote_port = port->valueint;
+    if (cJSON_IsString(weather))
+        strlcpy(app_settings_save.weather_secret, weather->valuestring, sizeof(app_settings_save.weather_secret));
+    if (cJSON_IsString(city))
+        strlcpy(app_settings_save.weather_city, city->valuestring, sizeof(app_settings_save.weather_city));
+    if (cJSON_IsString(userdata))
+        strlcpy(app_settings_save.userdata, userdata->valuestring, sizeof(app_settings_save.userdata));
     cJSON_Delete(root);
 }
 
@@ -839,7 +821,16 @@ void appSettingsToJson(char *result)
     cJSON_AddStringToObject(item, "weather", app_settings_save.weather_secret);
     cJSON_AddStringToObject(item, "city", app_settings_save.weather_city);
     cJSON_AddStringToObject(item, "userdata", app_settings_save.userdata);
-    strncpy(result, cJSON_PrintUnformatted(item), 1024);
+    char *printed = cJSON_PrintUnformatted(item);
+    if (printed)
+    {
+        strlcpy(result, printed, sizeof(jsonbuffer));
+        cJSON_free(printed);
+    }
+    else
+    {
+        strlcpy(result, "{}", sizeof(jsonbuffer));
+    }
     cJSON_Delete(item);
 }
 
@@ -891,6 +882,7 @@ void handleJson()
         appSettingsToJson(jsonbuffer);
         server.send(200, "application/json", jsonbuffer);
     }
+    else
     {
         server.send(500, "text/plain", "ERR 500");
     }
@@ -1104,6 +1096,12 @@ static void handleArtUpload()
     } else if (upload.status == UPLOAD_FILE_END) {
         if (artUploadFile) artUploadFile.close();
         ESP_LOGI("SERVER", "art upload end: %u bytes", unsigned(artUploadBytes));
+    } else if (upload.status == UPLOAD_FILE_ABORTED) {
+        if (artUploadFile) artUploadFile.close();
+        LittleFS.remove("/art-upload.tmp");
+        artUploadBytes = 0;
+        artUploadOversize = false;
+        ESP_LOGW("SERVER", "art upload aborted");
     }
 }
 
@@ -1371,9 +1369,10 @@ void HAL::start_webserver()
         cJSON_AddNumberToObject(json, "timezone", timezone);
         cJSON_AddNumberToObject(json, "language", i18n::getLanguage());
 
-        strncpy(jsonbuffer, cJSON_PrintUnformatted(json), 1024);
+        char *printed = cJSON_PrintUnformatted(json);
         cJSON_Delete(json);
-        server.send(200, "application/json", jsonbuffer);
+        server.send(200, "application/json", printed ? printed : "{}");
+        if (printed) cJSON_free(printed);
     });
 
     server.on("/scan_networks", HTTP_GET, []() {
@@ -1395,15 +1394,16 @@ void HAL::start_webserver()
             }
         }
 
-        strncpy(jsonbuffer, cJSON_PrintUnformatted(json), 1024);
+        char *printed = cJSON_PrintUnformatted(json);
         cJSON_Delete(json);
-        server.send(200, "application/json", jsonbuffer);
+        server.send(200, "application/json", printed ? printed : "{\"networks\":[]}");
+        if (printed) cJSON_free(printed);
     });
 
     server.on("/config_wifi", HTTP_POST, []() {
         if (server.hasArg("ssid") && server.hasArg("password")) {
-            strcpy(hal.ssid, server.arg("ssid").c_str());
-            strcpy(hal.password, server.arg("password").c_str());
+            strlcpy(hal.ssid, server.arg("ssid").c_str(), sizeof(hal.ssid));
+            strlcpy(hal.password, server.arg("password").c_str(), sizeof(hal.password));
             hal.config_wifi = true;
             server.send(200, "text/plain", "OK");
         } else {
@@ -1421,7 +1421,8 @@ void HAL::start_webserver()
                 if(hal.NTPSync())
                     hal.time_sync = true;
             } else {
-               server.send(500, "text/plain", "ERR 500"); 
+                server.send(500, "text/plain", "ERR 500");
+                return;
             }
 
             server.send(200, "text/plain", "OK");
@@ -1438,7 +1439,8 @@ void HAL::start_webserver()
                 hal.pref.putUInt("lang", language);
                 hal.lang_refresh = true;
             } else {
-               server.send(500, "text/plain", "ERR 500"); 
+                server.send(500, "text/plain", "ERR 500");
+                return;
             }
 
             server.send(200, "text/plain", "OK");
@@ -1709,29 +1711,31 @@ void HAL::start_webserver()
     GUI::toast(_tr(I18N_ID_SERVER_STARTED));
     xTaskCreatePinnedToCore([](void *p)
     {
-        while (1)
+        while (hal.server_started)
         {
-            if(hal.server_started) {
-                server.handleClient();
-            }
+            if (WiFi.getMode() == WIFI_AP)
+                dnsServer.processNextRequest();
+            server.handleClient();
             vTaskDelay(5);
         }
+        server.stop();
+        dnsServer.stop();
+        hal.webserver_task = NULL;
+        vTaskDelete(NULL);
     }, "webserver", 4096, NULL, 3, &webserver_task, 1);
 }
 
 void HAL::stop_webserver()
 {
-    if (webserver_task == NULL)
+    if (webserver_task == NULL && !hal.server_started)
         return;
-    server.stop();
+    hal.server_started = false;
+    for (int i = 0; i < 40 && webserver_task != NULL; ++i)
+        vTaskDelay(pdMS_TO_TICKS(10));
     if (WiFi.getMode() == WIFI_AP)
     {
         WiFi.mode(WIFI_OFF);
     }
-    hal.server_started = false;
-    delay(50);
-    vTaskDelete(webserver_task);
-    webserver_task = NULL;
     GUI::toast(_tr(I18N_ID_SERVER_STOPPED));
 }
 extern bool stop_protocol;

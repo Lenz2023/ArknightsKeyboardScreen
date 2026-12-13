@@ -7,13 +7,43 @@
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 
 #include "hal/ds1302.h"
 
 #define TAG "DS1302"
+
+namespace {
+StaticSemaphore_t g_ds1302MutexBuf;
+SemaphoreHandle_t g_ds1302Mutex = nullptr;
+
+void ds1302EnsureMutex()
+{
+    if (!g_ds1302Mutex) {
+        g_ds1302Mutex = xSemaphoreCreateRecursiveMutexStatic(&g_ds1302MutexBuf);
+    }
+}
+
+struct DS1302Lock {
+    DS1302Lock()
+    {
+        ds1302EnsureMutex();
+        if (g_ds1302Mutex) {
+            xSemaphoreTakeRecursive(g_ds1302Mutex, portMAX_DELAY);
+        }
+    }
+    ~DS1302Lock()
+    {
+        if (g_ds1302Mutex) {
+            xSemaphoreGiveRecursive(g_ds1302Mutex);
+        }
+    }
+};
+}  // namespace
 
 /*!
  * \brief Initialize DS1302.
@@ -29,6 +59,7 @@
  */
 bool DS1302_begin(DS1302_Dev *dev, uint8_t clkPin, uint8_t ioPin, uint8_t cePin)
 {
+    DS1302Lock lock;
     gpio_reset_pin((gpio_num_t)clkPin);
     gpio_reset_pin((gpio_num_t)ioPin);
     gpio_reset_pin((gpio_num_t)cePin);
@@ -69,6 +100,7 @@ bool DS1302_begin(DS1302_Dev *dev, uint8_t clkPin, uint8_t ioPin, uint8_t cePin)
  */
 void DS1302_writeProtect(DS1302_Dev *dev, bool enable)
 {
+    DS1302Lock lock;
     DS1302_writeClockRegister(dev, DS1302_REG_WP, (uint8_t) (enable << 7));
 }
 
@@ -80,6 +112,7 @@ void DS1302_writeProtect(DS1302_Dev *dev, bool enable)
  */
 bool DS1302_isWriteProtected(DS1302_Dev *dev)
 {
+    DS1302Lock lock;
     if (DS1302_readClockRegister(dev, DS1302_REG_WP) & (1 << DS1302_BIT_WP)) {
         return true;
     } else {
@@ -95,6 +128,7 @@ bool DS1302_isWriteProtected(DS1302_Dev *dev)
  */
 void DS1302_halt(DS1302_Dev *dev, bool halt)
 {
+    DS1302Lock lock;
     uint8_t regOld;
     uint8_t regNew;
     
@@ -119,13 +153,10 @@ void DS1302_halt(DS1302_Dev *dev, bool halt)
  */
 bool DS1302_isHalted(DS1302_Dev *dev)
 {
+    DS1302Lock lock;
     uint8_t val = DS1302_readClockRegister(dev, DS1302_REG_SECONDS);
-ESP_LOGD(TAG,"DS1302_REG_SECONDS=%02x",val);
-    if (DS1302_readClockRegister(dev, DS1302_REG_SECONDS) & (1 << DS1302_BIT_CH)) {
-        return true;
-    } else {
-        return false;
-    }
+    ESP_LOGD(TAG, "DS1302_REG_SECONDS=%02x", val);
+    return (val & (1 << DS1302_BIT_CH)) != 0;
 }
 
 /*!
@@ -135,6 +166,7 @@ ESP_LOGD(TAG,"DS1302_REG_SECONDS=%02x",val);
  */
 void DS1302_setDateTime(DS1302_Dev *dev, DS1302_DateTime *dateTime)
 {
+    DS1302Lock lock;
     uint8_t ch;
 
     // Read CH bit
@@ -161,6 +193,7 @@ void DS1302_setDateTime(DS1302_Dev *dev, DS1302_DateTime *dateTime)
  */
 bool DS1302_getDateTime(DS1302_Dev *dev, DS1302_DateTime *dateTime)
 {
+    DS1302Lock lock;
     uint8_t buf[7];
 
     // Read clock date and time registers
@@ -210,6 +243,7 @@ bool DS1302_getDateTime(DS1302_Dev *dev, DS1302_DateTime *dateTime)
  */
 void DS1302_setTime(DS1302_Dev *dev, uint8_t hour, uint8_t minute, uint8_t second)
 {
+    DS1302Lock lock;
     DS1302_DateTime dt = { 0 };
 
     DS1302_getDateTime(dev, &dt);
@@ -227,6 +261,7 @@ void DS1302_setTime(DS1302_Dev *dev, uint8_t hour, uint8_t minute, uint8_t secon
  */
 bool DS1302_getTime(DS1302_Dev *dev, uint8_t *hour, uint8_t *minute, uint8_t *second)
 {
+    DS1302Lock lock;
     uint8_t buf[3];
 
     // Read clock time registers
@@ -260,6 +295,7 @@ bool DS1302_getTime(DS1302_Dev *dev, uint8_t *hour, uint8_t *minute, uint8_t *se
  */
 void DS1302_writeByteRAM(DS1302_Dev *dev, uint8_t addr, uint8_t value)
 {
+    DS1302Lock lock;
     DS1302_transferBegin(dev);
     DS1302_writeAddrCmd(dev, (uint8_t)DS1302_CMD_WRITE_RAM(addr));
     DS1302_writeByte(dev, value);
@@ -279,6 +315,7 @@ void DS1302_writeByteRAM(DS1302_Dev *dev, uint8_t addr, uint8_t value)
  */
 void DS1302_writeBufferRAM(DS1302_Dev *dev, uint8_t *buf, uint8_t len)
 {
+    DS1302Lock lock;
     DS1302_transferBegin(dev);
     DS1302_writeAddrCmd(dev, DS1302_CMD_WRITE_RAM_BURST);
     for (uint8_t i = 0; i < min((int)len, NUM_DS1302_RAM_REGS); i++) {
@@ -296,6 +333,7 @@ void DS1302_writeBufferRAM(DS1302_Dev *dev, uint8_t *buf, uint8_t len)
  */
 uint8_t DS1302_readByteRAM(DS1302_Dev *dev, uint8_t addr)
 {
+    DS1302Lock lock;
     uint8_t value;
 
     DS1302_transferBegin(dev);
@@ -315,6 +353,7 @@ uint8_t DS1302_readByteRAM(DS1302_Dev *dev, uint8_t addr)
  */
 void DS1302_readBufferRAM(DS1302_Dev *dev, uint8_t *buf, uint8_t len)
 {
+    DS1302Lock lock;
     DS1302_transferBegin(dev);
     DS1302_writeAddrCmd(dev, DS1302_CMD_READ_RAM_BURST);
     for (uint8_t i = 0; i < min((int)len, NUM_DS1302_RAM_REGS); i++) {
@@ -333,6 +372,7 @@ void DS1302_readBufferRAM(DS1302_Dev *dev, uint8_t *buf, uint8_t len)
  */
 void DS1302_writeClockRegister(DS1302_Dev *dev, uint8_t reg, uint8_t value)
 {
+    DS1302Lock lock;
     DS1302_transferBegin(dev);
     DS1302_writeAddrCmd(dev, (uint8_t)DS1302_CMD_WRITE_CLOCK_REG(reg));
     DS1302_writeByte(dev, value);
@@ -348,6 +388,7 @@ void DS1302_writeClockRegister(DS1302_Dev *dev, uint8_t reg, uint8_t value)
  */
 uint8_t DS1302_readClockRegister(DS1302_Dev *dev, uint8_t reg)
 {
+    DS1302Lock lock;
     uint8_t retval;
 
     DS1302_transferBegin(dev);
@@ -394,9 +435,9 @@ void DS1302_writeAddrCmd(DS1302_Dev *dev, uint8_t value)
         } else {
             gpio_set_level(dev->ioPin, 0);
         }
-        vTaskDelay(1);
+        esp_rom_delay_us(5);
         gpio_set_level(dev->clkPin, 1);
-        vTaskDelay(1);
+        esp_rom_delay_us(5);
 
         if ((value & (1 << DS1302_BIT_READ)) && (i == 7)) {
             gpio_set_direction(dev->ioPin, GPIO_MODE_INPUT);
@@ -422,8 +463,9 @@ void DS1302_writeByte(DS1302_Dev *dev, uint8_t value)
         }
         value >>= 1;
         gpio_set_level(dev->clkPin, 1);
-        vTaskDelay(1);
+        esp_rom_delay_us(5);
         gpio_set_level(dev->clkPin, 0);
+        esp_rom_delay_us(5);
     }
 }
 
@@ -438,8 +480,9 @@ uint8_t DS1302_readByte(DS1302_Dev *dev)
 
     for (uint8_t i = 0; i < 8; i++) {
         gpio_set_level(dev->clkPin, 1);
+        esp_rom_delay_us(5);
         gpio_set_level(dev->clkPin, 0);
-        vTaskDelay(1);
+        esp_rom_delay_us(5);
 
         value >>= 1;
         if (gpio_get_level(dev->ioPin)) {

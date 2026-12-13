@@ -105,8 +105,15 @@
 - 页面内显示二维码，森空岛 App 扫码即可
 - 凭证存于设备 NVS，自动续期；冷启动可用账号 token 静默恢复
 
-### ⚡ 切页永不卡顿
-所有网络请求都在独立 FreeRTOS 任务里跑，**任何页面的数据没到手都能立刻切页**。
+### 🎵 场景背景音乐（BGM）
+- 六个背景场景各配一首 40 秒循环曲目，切换场景自动换曲，带 1.2 秒淡入 / 0.7 秒淡出
+- 独立 FreeRTOS 解码任务（12 KB 栈，稳态纯整数快速路径），设置页音量 0–9 可调，默认静音（0 时休眠不耗 CPU）
+
+### ⚡ 切页永不卡顿 & 轻量化底座
+- 所有网络请求都在独立 FreeRTOS 任务里跑，**任何页面的数据没到手都能立刻切页**（实测切页仅 ~9 ms）
+- DS1302 硬件 RTC 驱动带递归互斥锁与微秒级时序（单次读 < 0.4 ms），配合系统 UTC 时钟双保险
+- 森空岛接口带 60 秒 token 缓存与流式 JSON 截断节流，显著减少 HTTPS 握手与内存抖动
+- 立绘解码缓冲常驻 PSRAM，Wi-Fi + WebServer + BGM + LVGL 全开时内部 SRAM 仍有 ~120 KB 余量
 
 ---
 
@@ -290,5 +297,3 @@ const char *atmosphereSceneLabel(void);    // CLEAR / CLOUDY / RAIN / SNOW / DUS
   详见 [README-UPSTREAM.md](README-UPSTREAM.md)
 - **第三方组件**：各自保留原许可证，详见 [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md)
 - **游戏素材**：著作权归 HYPERGRYPH（鹰角网络），本仓库仅作个人学习用途
-
-- **场景背景音乐**：六个场景各配一首曲子，切场景自动换曲；音量 0–9 可调，默认静音。

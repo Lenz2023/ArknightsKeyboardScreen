@@ -162,8 +162,13 @@ static lv_obj_t *music_shape(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
     return shape;
 }
 
-static void updateMusicAtmosphere()
+static uint32_t last_music_atmosphere_refresh = 0;
+static void updateMusicAtmosphere(bool force = false)
 {
+    const uint32_t now = millis();
+    if (!force && now - last_music_atmosphere_refresh < 15000)
+        return;
+    last_music_atmosphere_refresh = now;
     // Same scenery as every other page; only the veil below differs.
     atmosphereRefresh();
 }
@@ -218,7 +223,7 @@ void AppMusic::setup()
 
     // Shared weather/time scenery, with a veil so lyrics stay readable.
     atmosphereAttach(_appScreen, 0x08131C, 130);
-    updateMusicAtmosphere();
+    updateMusicAtmosphere(true);
 
     // Compact music header: track metadata takes the top rows; the status
     // remains in the upper-right corner, with no operator/title banner.
@@ -276,7 +281,11 @@ void AppMusic::setup()
 
 void AppMusic::loop()
 {
-    updateMusicAtmosphere();
+    if (millis() - last_music_atmosphere_refresh >= 15000) {
+        hal.LOCKLV();
+        updateMusicAtmosphere(true);
+        hal.UNLOCKLV();
+    }
     updateMusicScreen();
     vTaskDelay(pdMS_TO_TICKS(100));
 }

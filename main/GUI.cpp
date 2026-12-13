@@ -11,11 +11,11 @@ static lv_obj_t *last_toast;
 static void toast_anim_out(lv_obj_t *obj)
 {
     lv_anim_t a;
-    uint16_t p;
+    lv_coord_t p;
     last_toast = NULL;
     lv_anim_init(&a);
     lv_anim_set_var(&a, obj);
-    p = lv_obj_get_style_y(obj, 0);
+    p = lv_obj_get_y(obj);
     lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_y);
     lv_anim_set_values(&a, p, p + TOAST_UP_DISTANCE);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
@@ -34,10 +34,10 @@ static void toast_anim_out(lv_obj_t *obj)
 static void toast_anim_in(lv_obj_t *obj, uint32_t delay)
 {
     lv_anim_t a;
-    uint16_t p;
+    lv_coord_t p;
     lv_anim_init(&a);
     lv_anim_set_var(&a, obj);
-    p = lv_obj_get_style_y(obj, 0);
+    p = lv_obj_get_y(obj);
     lv_anim_set_values(&a, p + TOAST_UP_DISTANCE, p);
     lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_y);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
@@ -56,7 +56,7 @@ static void toast_anim_in(lv_obj_t *obj, uint32_t delay)
     lv_anim_set_ready_cb(&a, [](lv_anim_t *a)
                          { if(last_toast == a->var) toast_anim_out((lv_obj_t *)a->var); }); // 如果上个toast已经开始fade就不重复
     lv_anim_set_time(&a, 1);
-    lv_anim_set_delay(&a, TOAST_DISPLAY_TIME);
+    lv_anim_set_delay(&a, delay);
     lv_anim_start(&a);
 }
 

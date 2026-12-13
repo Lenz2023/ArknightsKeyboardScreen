@@ -6,7 +6,6 @@
 #include "esp_system.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
-#include "esp_dpp.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "esp_task_wdt.h"
@@ -14,40 +13,23 @@
 #include <esp_netif.h>
 #include <LittleFS.h>
 
-#ifdef CONFIG_ESP_DPP_LISTEN_CHANNEL
-#define EXAMPLE_DPP_LISTEN_CHANNEL_LIST CONFIG_ESP_DPP_LISTEN_CHANNEL_LIST
-#else
-#define EXAMPLE_DPP_LISTEN_CHANNEL_LIST "1"
-#endif
-
-#ifdef CONFIG_ESP_DPP_BOOTSTRAPPING_KEY
-#define EXAMPLE_DPP_BOOTSTRAPPING_KEY CONFIG_ESP_DPP_BOOTSTRAPPING_KEY
-#else
-#define EXAMPLE_DPP_BOOTSTRAPPING_KEY 0
-#endif
-
-#ifdef CONFIG_ESP_DPP_DEVICE_INFO
-#define EXAMPLE_DPP_DEVICE_INFO CONFIG_ESP_DPP_DEVICE_INFO
-#else
-#define EXAMPLE_DPP_DEVICE_INFO 0
-#endif
-
-wifi_config_t s_dpp_wifi_config;
-
-/* FreeRTOS event group to signal when we are connected*/
-static EventGroupHandle_t s_dpp_event_group;
-
-#define DPP_CONNECTED_BIT BIT0
-#define DPP_CONNECT_FAIL_BIT BIT1
-#define DPP_AUTH_FAIL_BIT BIT2
-#define DPP_AUTH_CANCEL_BIT BIT3
-
 static SemaphoreHandle_t manual_config_sem = NULL;
 static char *manual_config_ssid = NULL;
 static char *manual_config_password = NULL;
+static lv_timer_t *manual_scan_timer = NULL;
+
+static void stop_manual_scan_timer()
+{
+    if (manual_scan_timer != NULL)
+    {
+        lv_timer_del(manual_scan_timer);
+        manual_scan_timer = NULL;
+    }
+}
 
 void build_scr_connecting(const char *ssid, const char *passwd)
 {
+    stop_manual_scan_timer();
     lv_obj_t *scr = lv_obj_create(NULL);
     lv_scr_load_anim(scr, LV_SCR_LOAD_ANIM_NONE, 0, 0, true);
     lv_obj_t *label = lv_label_create(scr);
@@ -58,14 +40,19 @@ void build_scr_connecting(const char *ssid, const char *passwd)
 
     lv_obj_set_size(spinner, 100, 100);
     lv_obj_center(spinner);
-    strcpy(manual_config_ssid, ssid);
-    strcpy(manual_config_password, passwd);
-    xSemaphoreGive(manual_config_sem);
+    if (manual_config_ssid != NULL && manual_config_password != NULL)
+    {
+        strlcpy(manual_config_ssid, ssid ? ssid : "", 64);
+        strlcpy(manual_config_password, passwd ? passwd : "", 64);
+    }
+    if (manual_config_sem != NULL)
+        xSemaphoreGive(manual_config_sem);
 }
 void cancel_connect()
 {
     manual_config_ssid = NULL;
-    xSemaphoreGive(manual_config_sem);
+    if (manual_config_sem != NULL)
+        xSemaphoreGive(manual_config_sem);
     hal.lv_has_kb = false;
 }
 #include <WiFi.h>
@@ -127,7 +114,7 @@ static void WiFiScanDone(lv_obj_t *box, int n)
                 scr = lv_obj_get_screen(btn);
 
                 static char ssid[64];
-                strcpy(ssid, lv_label_get_text(label));
+                strlcpy(ssid, lv_label_get_text(label), sizeof(ssid));
                 if (WiFiMgr.has(ssid))
                 {
                     hal.lv_has_kb = false;
@@ -217,8 +204,16 @@ void load_scr_manual()
     lv_obj_set_style_text_font(lbl_scanning, &lv_font_chinese_16, 0);
     lv_label_set_text(lbl_scanning, _tr(I18N_ID_SCANNING));
     lv_obj_align(lbl_scanning, LV_ALIGN_TOP_MID, 0, 0);
-    lv_timer_create([](lv_timer_t *timer)
+    stop_manual_scan_timer();
+    manual_scan_timer = lv_timer_create([](lv_timer_t *timer)
                     {
+        lv_obj_t *lbl = (lv_obj_t *)timer->user_data;
+        if (!lv_obj_is_valid(lbl))
+        {
+            manual_scan_timer = NULL;
+            lv_timer_del(timer);
+            return;
+        }
         WiFi.mode(WIFI_STA);
         WiFi.disconnect();
         int16_t n = WiFi.scanNetworks();
@@ -228,14 +223,14 @@ void load_scr_manual()
         }
         else if(n == 0)
         {
-            lv_label_set_text((lv_obj_t *)timer->user_data, _tr(I18N_ID_NO_NETWORK));
-            return;
+            lv_label_set_text(lbl, _tr(I18N_ID_NO_NETWORK));
         }
         else if(n > 0)
         {
-            WiFiScanDone(lv_obj_get_parent((lv_obj_t *)timer->user_data), n);
-            lv_obj_del((lv_obj_t *)timer->user_data);
+            WiFiScanDone(lv_obj_get_parent(lbl), n);
+            lv_obj_del(lbl);
         }
+        manual_scan_timer = NULL;
         lv_timer_del(timer); },
                     800, lbl_scanning);
 }
@@ -282,6 +277,15 @@ int esp_dpp_start(char *ssid, char *password)
         GUI::toast(_tr(I18N_ID_USER_CANCELLED));
     }
 
-    vSemaphoreDelete(manual_config_sem);
+    hal.LOCKLV();
+    stop_manual_scan_timer();
+    hal.UNLOCKLV();
+
+    SemaphoreHandle_t sem = manual_config_sem;
+    manual_config_sem = NULL;
+    manual_config_ssid = NULL;
+    manual_config_password = NULL;
+    if (sem != NULL)
+        vSemaphoreDelete(sem);
     return result;
 }

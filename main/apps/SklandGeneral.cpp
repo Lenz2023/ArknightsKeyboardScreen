@@ -397,7 +397,8 @@ bool decodeArt(const String &url, unsigned width, unsigned height, bool hero,
     float scale = std::min(float(height) / sh, float(width) / sw);
     unsigned dw = std::clamp(unsigned(sw * scale), 1u, width);
     unsigned dh = std::clamp(unsigned(sh * scale), 1u, height);
-    uint8_t *out = (uint8_t *)calloc(width * height, 3);
+    uint8_t *out = (uint8_t *)ps_calloc(width * height, 3);
+    if (!out) out = (uint8_t *)calloc(width * height, 3);
     if (!out) { free(rgba); return false; }
     for (unsigned y = 0; y < dh; y++) for (unsigned x = 0; x < dw; x++) {
         unsigned alpha = 0, red = 0, green = 0, blue = 0;
@@ -551,7 +552,14 @@ void profileWorkerEntry(void *) {
         runProfileFetch(req, res);
         uint8_t *discardAv = nullptr, *discardPt = nullptr;
         portENTER_CRITICAL(&profileMux);
-        if (res.gen == profileGeneration) { memcpy(&pendingProfile, &res, sizeof(res)); profileResultReady = true; }
+        if (res.gen == profileGeneration) {
+            if (profileResultReady) {
+                discardAv = pendingProfile.avPixels;
+                discardPt = pendingProfile.ptPixels;
+            }
+            memcpy(&pendingProfile, &res, sizeof(res));
+            profileResultReady = true;
+        }
         else { discardAv = res.avPixels; discardPt = res.ptPixels; }
         profileWorkerBusy = false;
         portEXIT_CRITICAL(&profileMux);
@@ -609,8 +617,10 @@ void applyProfile(ProfileResult &out) {
     hal.UNLOCKLV();
     free(out.avPixels); free(out.ptPixels); out.avPixels = out.ptPixels = nullptr;
     if (out.ok) {
-        artFile(true, true, portraitUrl, portraitDesc, portraitBytes);
-        artFile(true, false, avatarUrl, avatarDesc, avatarBytes);
+        if (out.ptReady && portraitBytes)
+            artFile(true, true, portraitUrl, portraitDesc, portraitBytes);
+        if (out.avReady && avatarBytes)
+            artFile(true, false, avatarUrl, avatarDesc, avatarBytes);
         profileSnapshot(true);
     }
 }
@@ -808,8 +818,13 @@ bool AppSklandGeneral::nextPage() {
 }
 
 void AppSklandGeneral::destroy() {
+    hal.LOCKLV();
     atmosphereDetach();
+    lv_img_cache_invalidate_src(&portraitDesc);
+    lv_img_cache_invalidate_src(&avatarDesc);
+    hal.UNLOCKLV();
     uint8_t *staleAv = nullptr, *stalePt = nullptr;
+    TaskHandle_t idleWorker = nullptr;
     portENTER_CRITICAL(&profileMux);
     profileGeneration = profileGeneration + 1;
     profileFetchWanted = false;
@@ -819,9 +834,18 @@ void AppSklandGeneral::destroy() {
         memset(&pendingProfile, 0, sizeof(pendingProfile));
         profileResultReady = false;
     }
+    if (profileWorker && !profileWorkerBusy) {
+        idleWorker = profileWorker;
+        profileWorker = nullptr;
+    }
     portEXIT_CRITICAL(&profileMux);
+    if (idleWorker) vTaskDelete(idleWorker);
     free(staleAv); free(stalePt);
-    root = nullptr; portraitImage = nullptr; avatarImage = nullptr; 
+    root = nullptr; portraitImage = nullptr; avatarImage = nullptr;
+    profileAvatarImage = nullptr; profileName = nullptr; profileLevel = nullptr;
+    profileUid = nullptr; profileStatus = nullptr; taskHeader = nullptr;
+    for (auto &p : pages) p = nullptr;
+    for (auto &m : meters) m = nullptr;
     secretaryName = nullptr;
     heroNameRule = nullptr;
     heroNameTickTop = nullptr;
@@ -829,6 +853,4 @@ void AppSklandGeneral::destroy() {
     heroNameMark = nullptr;
     heroNameWideRule = nullptr;
     for (auto &item : labels) item = nullptr;
-    hal.LOCKLV(); lv_img_cache_invalidate_src(&portraitDesc);lv_img_cache_invalidate_src(&avatarDesc);
-    hal.UNLOCKLV();
 }

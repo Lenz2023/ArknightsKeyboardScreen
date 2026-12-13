@@ -4,14 +4,29 @@
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
 #include <esp32-hal-psram.h>
+#include <freertos/semphr.h>
 #include <mbedtls/md.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/md5.h>
 
 namespace SklandApi {
 namespace {
+StaticSemaphore_t sklandMutexBuf;
+SemaphoreHandle_t sklandMutex = nullptr;
+struct SklandLock {
+    SklandLock() {
+        if (!sklandMutex) sklandMutex = xSemaphoreCreateRecursiveMutexStatic(&sklandMutexBuf);
+        if (sklandMutex) xSemaphoreTakeRecursive(sklandMutex, portMAX_DELAY);
+    }
+    ~SklandLock() {
+        if (sklandMutex) xSemaphoreGiveRecursive(sklandMutex);
+    }
+};
+
 String credValue, accountValue, uidValue, nameValue, apiToken, errorValue;
 uint32_t apiTimestamp = 0;
+uint32_t lastRefreshMs = 0;
+constexpr uint32_t kTokenCacheMs = 60000;
 constexpr char kHost[] = "https://zonai.skland.com/";
 constexpr char kVersion[] = "1.21.0";
 constexpr char kAppCode[] = "4ca99fa6b56cc2ba";
@@ -389,6 +404,7 @@ cJSON *parseGarrisonCareerSummary(const char *json, size_t size) {
     for (; *stop; ++stop) {
         const char c = *stop;
         if (quoted) {
+            if (c == '\\' && stop[1]) { ++stop; continue; }
             if (c == '"') quoted = false;
             continue;
         }
@@ -486,35 +502,41 @@ cJSON *request(const String &pathQuery, const char *method, const String &payloa
             if (!buffer) buffer = static_cast<char *>(malloc(capacity));
             if (buffer) {
                 size_t used = 0;
+                size_t lastProbeUsed = 0;
                 while (used + 1 < capacity) {
                     const int n = esp_http_client_read(client, buffer + used, capacity - used - 1);
                     if (n <= 0) break;
                     used += static_cast<size_t>(n);
                     buffer[used] = 0;
                     if (isPlayerInfo) {
-                        cJSON *candidate = parsePlayerSummary(buffer, used, false);
-                        if (candidate) {
-                            cJSON *data = cJSON_GetObjectItem(candidate, "data");
-                            cJSON *routine = cJSON_GetObjectItem(data, "routine");
-                            cJSON *campaign = cJSON_GetObjectItem(data, "campaign");
-                            cJSON *daily = cJSON_GetObjectItem(routine, "daily");
-                            cJSON *weekly = cJSON_GetObjectItem(routine, "weekly");
-                            cJSON *reward = cJSON_GetObjectItem(campaign, "reward");
-                            cJSON *status = cJSON_GetObjectItem(data, "status");
-                            cJSON *building = cJSON_GetObjectItem(data, "building");
-                            cJSON *labor = building ? cJSON_GetObjectItem(building, "labor") : nullptr;
-                            cJSON *rogue = cJSON_GetObjectItem(data, "rogue");
-                            cJSON *records = rogue ? cJSON_GetObjectItem(rogue, "records") : nullptr;
-                            const bool hasProfile = cJSON_GetObjectItem(status, "avatar") && cJSON_GetObjectItem(status, "secretary") &&
-                                cJSON_GetObjectItem(status, "charCnt") && cJSON_GetObjectItem(status, "mainStageProgress");
-                            const bool hasTasks = daily && weekly && reward;
-                            const bool hasResources = labor && cJSON_IsArray(records);
-                            if ((hasProfile && hasTasks && hasResources)) { result = candidate; break; }
-                            cJSON_Delete(candidate);
+                        if (used - lastProbeUsed >= 8192 && strstr(buffer, "\"rogue\"") != nullptr) {
+                            lastProbeUsed = used;
+                            cJSON *candidate = parsePlayerSummary(buffer, used, false);
+                            if (candidate) {
+                                cJSON *data = cJSON_GetObjectItem(candidate, "data");
+                                cJSON *routine = cJSON_GetObjectItem(data, "routine");
+                                cJSON *campaign = cJSON_GetObjectItem(data, "campaign");
+                                cJSON *daily = cJSON_GetObjectItem(routine, "daily");
+                                cJSON *weekly = cJSON_GetObjectItem(routine, "weekly");
+                                cJSON *reward = cJSON_GetObjectItem(campaign, "reward");
+                                cJSON *status = cJSON_GetObjectItem(data, "status");
+                                cJSON *building = cJSON_GetObjectItem(data, "building");
+                                cJSON *labor = building ? cJSON_GetObjectItem(building, "labor") : nullptr;
+                                cJSON *rogue = cJSON_GetObjectItem(data, "rogue");
+                                cJSON *records = rogue ? cJSON_GetObjectItem(rogue, "records") : nullptr;
+                                const bool hasProfile = cJSON_GetObjectItem(status, "avatar") && cJSON_GetObjectItem(status, "secretary") &&
+                                    cJSON_GetObjectItem(status, "charCnt") && cJSON_GetObjectItem(status, "mainStageProgress");
+                                const bool hasTasks = daily && weekly && reward;
+                                const bool hasResources = labor && cJSON_IsArray(records);
+                                if ((hasProfile && hasTasks && hasResources)) { result = candidate; break; }
+                                cJSON_Delete(candidate);
+                            }
                         }
                     } else if (isGarrisonResource) {
-                        result = parseGarrisonResourceSummary(buffer, used);
-                        if (result) break;
+                        if (strstr(buffer, "\"versionInfo\"") != nullptr) {
+                            result = parseGarrisonResourceSummary(buffer, used);
+                            if (result) break;
+                        }
                     }
                 }
                 if (used > 0) {
@@ -553,8 +575,12 @@ cJSON *request(const String &pathQuery, const char *method, const String &payloa
         }
     } else errorValue = "网络请求失败";
     esp_http_client_cleanup(client);
-    if (status == 401 && !isRefresh && retryAuth && renewCredFromAccount() && refresh()) {
-        return request(pathQuery, method, payload, false, role, false);
+    if (status == 401 && !isRefresh && retryAuth) {
+        apiToken = "";
+        lastRefreshMs = 0;
+        if (refresh() || (renewCredFromAccount() && refresh())) {
+            return request(pathQuery, method, payload, false, role, false, transformed);
+        }
     }
     return result;
 }
@@ -568,6 +594,7 @@ bool refresh() {
     const bool ok = cJSON_IsString(token) && token->valuestring[0];
     if (ok) {
         apiToken = token->valuestring;
+        lastRefreshMs = millis();
         if (cJSON_IsNumber(timestamp) && timestamp->valuedouble > 0) apiTimestamp = static_cast<uint32_t>(timestamp->valuedouble);
         else if (cJSON_IsString(timestamp) && timestamp->valuestring[0]) apiTimestamp = static_cast<uint32_t>(strtoul(timestamp->valuestring, nullptr, 10));
         else apiTimestamp = static_cast<uint32_t>(time(nullptr));
@@ -619,6 +646,7 @@ bool ensureRole() {
 }
 
 bool loadCredentials() {
+    SklandLock lock;
     Preferences storage;
     if (!storage.begin("skland", true)) return false;
     credValue = storage.getString("cred", "");
@@ -630,6 +658,7 @@ bool loadCredentials() {
 }
 
 bool hasSavedAccount() {
+    SklandLock lock;
     Preferences storage;
     if (!storage.begin("skland", true)) return false;
     const bool saved = !storage.getString("account", "").isEmpty();
@@ -638,8 +667,11 @@ bool hasSavedAccount() {
 }
 
 void saveCredentials(const String &cred, const String &accountToken) {
+    SklandLock lock;
     if (!credValue.isEmpty() && credValue != cred) { uidValue = ""; nameValue = ""; }
     credValue = cred; accountValue = accountToken;
+    apiToken = "";
+    lastRefreshMs = 0;
     Preferences storage;
     if (storage.begin("skland", false)) {
         storage.putString("cred", credValue);
@@ -649,8 +681,10 @@ void saveCredentials(const String &cred, const String &accountToken) {
 }
 
 cJSON *get(const char *path, const String &query, const String &role, bool transformed) {
+    SklandLock lock;
     if (credValue.isEmpty() && !loadCredentials()) { errorValue = "未保存登录信息"; return nullptr; }
-    if (!refresh()) {
+    const bool tokenFresh = !apiToken.isEmpty() && lastRefreshMs != 0 && (millis() - lastRefreshMs < kTokenCacheMs);
+    if (!tokenFresh && !refresh()) {
         // cred is short-lived. Keep the long-lived account token in NVS and
         // transparently exchange it for a new cred instead of asking the user
         // to scan again after every reboot or expiration.
@@ -677,10 +711,10 @@ cJSON *getTransformed(const char *path, const String &query, const String &role)
     return get(path, query, role, true);
 }
 
-String uid() { return uidValue; }
-String playerName() { return nameValue; }
-String lastError() { return errorValue; }
-uint32_t serverTimestamp() { return apiTimestamp; }
+String uid() { SklandLock lock; return uidValue; }
+String playerName() { SklandLock lock; return nameValue; }
+String lastError() { SklandLock lock; return errorValue; }
+uint32_t serverTimestamp() { SklandLock lock; return apiTimestamp; }
 
 bool downloadPortrait(const String &url, uint8_t **buffer, size_t *size) {
     if (!buffer || !size || (!url.startsWith("https://web.hycdn.cn/") && !url.startsWith("https://bbs.hycdn.cn/"))) return false;

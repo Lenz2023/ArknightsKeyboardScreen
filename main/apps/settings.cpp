@@ -299,28 +299,35 @@ void AppSettings::setup()
 }
 
 uint32_t last_millis = 0;
+static char last_server_btn_text[32] = {};
 
 void AppSettings::loop()
 {
     if (millis() - last_millis > 300)
     {
         last_millis = millis();
-        hal.LOCKLV();
-        atmosphereRefresh();
-        hal.UNLOCKLV();
+        char nextText[32];
         if (hal.server_started)
         {
             if (WiFi.getMode() == WIFI_AP)
-                lv_label_set_text(lv_obj_get_child(btn_server, 0), "192.168.4.1");
+                strlcpy(nextText, "192.168.4.1", sizeof(nextText));
             else if (WiFi.getMode() == WIFI_STA && WiFi.status() == WL_CONNECTED)
-                lv_label_set_text(lv_obj_get_child(btn_server, 0), WiFi.localIP().toString().c_str());
+                strlcpy(nextText, WiFi.localIP().toString().c_str(), sizeof(nextText));
             else
-                lv_label_set_text(lv_obj_get_child(btn_server, 0), _tr(I18N_ID_STOP));
+                strlcpy(nextText, _tr(I18N_ID_STOP), sizeof(nextText));
         }
         else
         {
-            lv_label_set_text(lv_obj_get_child(btn_server, 0), _tr(I18N_ID_START));
+            strlcpy(nextText, _tr(I18N_ID_START), sizeof(nextText));
         }
+        hal.LOCKLV();
+        atmosphereRefresh();
+        if (strcmp(last_server_btn_text, nextText) != 0)
+        {
+            strlcpy(last_server_btn_text, nextText, sizeof(last_server_btn_text));
+            lv_label_set_text(lv_obj_get_child(btn_server, 0), nextText);
+        }
+        hal.UNLOCKLV();
     }
     if (rechoose_wifi)
     {
@@ -345,7 +352,9 @@ void AppSettings::loop()
     {
         WiFiMgr.requireWiFi();
         hal.send_sysctl(EVENT_SERVERCTL, 1);
+        hal.LOCKLV();
         lv_obj_clear_state(btn_server, LV_STATE_DISABLED);
+        hal.UNLOCKLV();
         server_req = false;
     }
     if (ntp_req)
@@ -367,7 +376,9 @@ void AppSettings::loop()
         {
             factory_reset_millis_last = 0;
             factory_reset_count = 20;
+            hal.LOCKLV();
             lv_label_set_text(lv_obj_get_child(factory_reset_btn, 0), _tr(I18N_ID_FACTORY_RESET_BTN));
+            hal.UNLOCKLV();
         }
     }
     if (factory_reset_count <= 0)
@@ -390,7 +401,10 @@ void AppSettings::loop()
 
 void AppSettings::destroy()
 {
+    last_server_btn_text[0] = 0;
+    hal.LOCKLV();
     atmosphereDetach();
+    hal.UNLOCKLV();
     if (hal.server_started)
     {
         GUI::toast(_tr(I18N_ID_WEBSERVER_RUNNING_BACKGROUND));

@@ -235,30 +235,13 @@ void runFetch(const FetchRequest &req, FetchOutcome &out) {
         return;
     }
     const String playerUid = req.uid[0] ? String(req.uid) : SklandApi::uid();
+    copyText(out.uid, sizeof(out.uid), playerUid.c_str());
     const String gameRole = playerUid.isEmpty() ? String() : String("1_") + playerUid + "_0";
     cJSON *resourceRoot = SklandApi::get("api/v1/game/garrison/guide/resource", "", gameRole);
     cJSON *resource = resourceRoot ? cJSON_GetObjectItem(resourceRoot, "data") : nullptr;
     cJSON *version = resource ? cJSON_GetObjectItem(resource, "versionInfo") : nullptr;
     const String seasonId = version ? getString(version, "seasonId") : String();
-    String seasonName = seasonId;
-    cJSON *seasons = resource ? cJSON_GetObjectItem(resource, "seasons") : nullptr;
-    if (cJSON_IsArray(seasons)) {
-        cJSON *entry = nullptr;
-        cJSON_ArrayForEach(entry, seasons) {
-            if (seasonId == getString(entry, "id")) {
-                const String name = getString(entry, "name");
-                if (!name.isEmpty()) seasonName = name;
-                break;
-            }
-        }
-    } else if (cJSON_IsObject(seasons)) {
-        // The guide resource keys seasons by id instead of using an array.
-        cJSON *entry = cJSON_GetObjectItem(seasons, seasonId.c_str());
-        if (cJSON_IsObject(entry)) seasonName = getString(entry, "name", seasonId.c_str());
-    }
-    // This endpoint ships no display name for the running season, so never leak
-    // the raw internal id onto the screen.
-    if (seasonName == seasonId) seasonName = "本期赛季";
+    const String seasonName = "本期赛季";
     if (seasonId.isEmpty()) {
         const String error = SklandApi::lastError();
         if (!resourceRoot) copyText(out.notice, sizeof(out.notice), error.isEmpty() ? "赛季接口请求失败" : error.c_str());
@@ -653,6 +636,7 @@ void AppSklandGarrison::destroy() {
         idleWorker = workerTask;
         workerTask = nullptr;
         fetchWanted = false;
+        busy = false;
     }
     portEXIT_CRITICAL(&mailMux);
     if (idleWorker) vTaskDelete(idleWorker);

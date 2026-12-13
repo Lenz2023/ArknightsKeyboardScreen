@@ -76,25 +76,25 @@ public:
     }
     void switchSetting()
     {
-        if (currentApp->appid == 50)
+        if (currentApp != NULL && currentApp->appid == 50)
             return;
         lastAppBeforeSetting = currentApp;
         switchApp(50);
     }
     void exitSetting()
     {
-        if (currentApp->appid == 50)
-            switchApp(lastAppBeforeSetting);
+        if (currentApp != NULL && currentApp->appid == 50)
+            switchApp(lastAppBeforeSetting ? lastAppBeforeSetting : appHome);
     }
     void switchQRCode()
     {
-        if (currentApp->appid == 100)
+        if (currentApp != NULL && currentApp->appid == 100)
             return;
         switchApp(100);
     }
     void exitQRCode()
     {
-        if (currentApp->appid == 100) {
+        if (currentApp != NULL && currentApp->appid == 100) {
             switchApp(1);
         }
     }

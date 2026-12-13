@@ -88,7 +88,6 @@ AppMusic appMusic;
 AppSklandLogin appSklandLogin;
 AppSklandGeneral appSklandGeneral;
 AppSklandGarrison appSklandGarrison;
-extern void add_to_app_list(BaseApp *app);
 uint32_t RTC_DATA_ATTR last_appid = 0;
 extern "C" void app_main()
 {
@@ -117,15 +116,14 @@ extern "C" void app_main()
     appManagerLite.appSklandGarrison = &appSklandGarrison;
 
     last_appid = appManagerLite.bootApp();
-    protocol_init();
     xTaskCreatePinnedToCore(task_lvgl_update, "lvgl_update", 1024 * 6, NULL, 2, NULL, 1);
-    xTaskCreatePinnedToCore(debug_USB_UART, "debug_USB_UART", 1024 * 4, NULL, 6, NULL, 1);
     if (WiFiMgr.count() > 0) {
         appManagerLite.init(last_appid);
     } else {
         appManagerLite.init(100);
     }
+    protocol_init();
+    xTaskCreatePinnedToCore(debug_USB_UART, "debug_USB_UART", 1024 * 4, NULL, 6, NULL, 1);
 
     vTaskDelete(NULL);
-    vTaskDelay(portMAX_DELAY);
 }

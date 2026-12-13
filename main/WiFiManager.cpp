@@ -122,18 +122,18 @@ void WiFiManager::init()
     File f = LittleFS.open("/.wifi.csv", "r");
     if (f)
     {
-        while (1)
+        while (WiFiCount < WIFI_SAVE_MAX)
         {
             String line = f.readStringUntil('\n');
-            if (line != "")
-            {
-                WiFiTable[WiFiCount][0] = line.substring(0, line.indexOf(','));
-                WiFiTable[WiFiCount][1] = line.substring(line.indexOf(',') + 1);
-                WiFiTable[WiFiCount][1].replace("\n", "");
-                ++WiFiCount;
-            }
-            else
+            line.trim();
+            if (line.length() == 0)
                 break;
+            int comma = line.indexOf(',');
+            if (comma <= 0)
+                continue;
+            WiFiTable[WiFiCount][0] = line.substring(0, comma);
+            WiFiTable[WiFiCount][1] = line.substring(comma + 1);
+            ++WiFiCount;
         }
         f.close();
     }

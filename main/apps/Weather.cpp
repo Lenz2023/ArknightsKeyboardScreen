@@ -354,11 +354,14 @@ extern "C" void atmosphereRefresh(void) {
         atmosphereImage = nullptr;
     }
 
-    const int scene = atmosphereSceneForCode(weatherHomeCode());
-    const int band = atmosphereBandForHour(hal.datetime.hour);
-    atmosphereUseSlot(artstore::backgroundSlotFor(weatherHomeCode(), hal.datetime.hour));
+    const int code = weatherHomeCode();
+    const int hour = hal.datetime.hour;
+    const int scene = atmosphereSceneForCode(code);
+    const int band = atmosphereBandForHour(hour);
+    const int bgSlot = artstore::backgroundSlotFor(code, hour);
+    atmosphereUseSlot(bgSlot);
     // 背景音乐跟着场景走：同一个 slot 表决定画面和曲子
-    bgm::setSlot(artstore::backgroundSlotFor(weatherHomeCode(), hal.datetime.hour));
+    bgm::setSlot(bgSlot);
 
     const lv_img_dsc_t *image = atmosphereImageFor(scene, band);
     if (image != atmosphereImage) {
@@ -485,22 +488,22 @@ static time_t currentWeatherEpoch()
     return systemEpoch >= WEATHER_MIN_VALID_EPOCH ? systemEpoch : 0;
 }
 
-static void saveWeatherTimestamp()
+static void saveWeatherTimestamp(time_t timestamp, bool estimated)
 {
-    if (weatherLastSuccess < WEATHER_MIN_VALID_EPOCH)
+    if (timestamp < WEATHER_MIN_VALID_EPOCH)
         return;
 
     File timeFile = LittleFS.open("/.weather_time", "w");
     if (timeFile) {
-        timeFile.write((const uint8_t *)&weatherLastSuccess, sizeof(weatherLastSuccess));
+        timeFile.write((const uint8_t *)&timestamp, sizeof(timestamp));
         timeFile.close();
     }
 
-    if (weatherLastSuccessEstimated) {
-        const uint8_t estimated = 1;
+    if (estimated) {
+        const uint8_t flag = 1;
         File marker = LittleFS.open("/.weather_time_estimated", "w");
         if (marker) {
-            marker.write(&estimated, sizeof(estimated));
+            marker.write(&flag, sizeof(flag));
             marker.close();
         }
     } else if (weatherFileExists("/.weather_time_estimated")) {
@@ -510,24 +513,33 @@ static void saveWeatherTimestamp()
 
 static void seedEstimatedWeatherTimestamp()
 {
-    if (!loadWeather || weatherLastSuccess >= WEATHER_MIN_VALID_EPOCH)
+    time_t lastSuccess = 0;
+    portENTER_CRITICAL(&weatherDataMux);
+    lastSuccess = weatherLastSuccess;
+    portEXIT_CRITICAL(&weatherDataMux);
+    if (!loadWeather || lastSuccess >= WEATHER_MIN_VALID_EPOCH)
         return;
 
     const time_t now = currentWeatherEpoch();
     if (now < WEATHER_MIN_VALID_EPOCH)
         return;
 
+    portENTER_CRITICAL(&weatherDataMux);
     weatherLastSuccess = now;
     weatherLastSuccessEstimated = true;
-    saveWeatherTimestamp();
+    portEXIT_CRITICAL(&weatherDataMux);
+    saveWeatherTimestamp(now, true);
 }
 
 static bool weatherCacheLoaded = false;
 static void loadWeatherCache()
 {
-    if (weatherCacheLoaded)
-        return;
+    portENTER_CRITICAL(&weatherDataMux);
+    const bool alreadyLoaded = weatherCacheLoaded;
     weatherCacheLoaded = true;
+    portEXIT_CRITICAL(&weatherDataMux);
+    if (alreadyLoaded)
+        return;
 
     WeatherData cached = {};
     File f = LittleFS.open("/.weather_hourly_v1", "r");
@@ -542,28 +554,34 @@ static void loadWeatherCache()
         f.close();
     }
 
+    time_t cachedTime = 0;
     if (weatherFileExists("/.weather_time")) {
         File timeFile = LittleFS.open("/.weather_time", "r");
         if (timeFile) {
-            if (timeFile.size() == sizeof(weatherLastSuccess))
-                timeFile.read((uint8_t *)&weatherLastSuccess, sizeof(weatherLastSuccess));
+            if (timeFile.size() == sizeof(cachedTime))
+                timeFile.read((uint8_t *)&cachedTime, sizeof(cachedTime));
             timeFile.close();
         }
     }
-    if (weatherLastSuccess < WEATHER_MIN_VALID_EPOCH)
-        weatherLastSuccess = 0;
+    if (cachedTime < WEATHER_MIN_VALID_EPOCH)
+        cachedTime = 0;
 
-    weatherLastSuccessEstimated = false;
+    bool cachedEstimated = false;
     if (weatherFileExists("/.weather_time_estimated")) {
         File estimatedMarker = LittleFS.open("/.weather_time_estimated", "r");
         if (estimatedMarker) {
             uint8_t estimated = 0;
             if (estimatedMarker.size() == sizeof(estimated))
                 estimatedMarker.read(&estimated, sizeof(estimated));
-            weatherLastSuccessEstimated = estimated == 1;
+            cachedEstimated = estimated == 1;
             estimatedMarker.close();
         }
     }
+
+    portENTER_CRITICAL(&weatherDataMux);
+    weatherLastSuccess = cachedTime;
+    weatherLastSuccessEstimated = cachedEstimated;
+    portEXIT_CRITICAL(&weatherDataMux);
     seedEstimatedWeatherTimestamp();
 }
 
@@ -584,16 +602,23 @@ static lv_obj_t *hour_interval;
 static lv_obj_t *wind_label;
 static lv_obj_t *lbl_weather_age;
 static void updateWeatherAge() {
-    if (weatherLastSuccess < WEATHER_MIN_VALID_EPOCH) {
+    time_t lastSuccess = 0;
+    bool estimated = false;
+    portENTER_CRITICAL(&weatherDataMux);
+    lastSuccess = weatherLastSuccess;
+    estimated = weatherLastSuccessEstimated;
+    portEXIT_CRITICAL(&weatherDataMux);
+
+    if (lastSuccess < WEATHER_MIN_VALID_EPOCH) {
         lv_label_set_text(lbl_weather_age, "等待更新");
         return;
     }
     const time_t now = currentWeatherEpoch();
-    if (now < WEATHER_MIN_VALID_EPOCH || now < weatherLastSuccess) {
+    if (now < WEATHER_MIN_VALID_EPOCH || lastSuccess - now > 5) {
         lv_label_set_text(lbl_weather_age, "更新：等待校时");
         return;
     }
-    const time_t ageSeconds = now - weatherLastSuccess;
+    const time_t ageSeconds = now > lastSuccess ? now - lastSuccess : 0;
     char ageText[32];
     if (ageSeconds < 60) {
         snprintf(ageText, sizeof(ageText), "刚刚");
@@ -604,7 +629,7 @@ static void updateWeatherAge() {
         const unsigned long long ageHours = (unsigned long long)(ageSeconds / 3600);
         snprintf(ageText, sizeof(ageText), "%llu小时前", ageHours);
     }
-    lv_label_set_text_fmt(lbl_weather_age, weatherLastSuccessEstimated ? "更新：约%s" : "更新：%s", ageText);
+    lv_label_set_text_fmt(lbl_weather_age, estimated ? "更新：约%s" : "更新：%s", ageText);
 }
 void updateWeather()
 {
@@ -649,7 +674,6 @@ void updateWeather()
     lv_label_set_text(hour_interval, !hasHourly ? "暂无小时数据" :
                       (snapshot.hour_code[0] & 0x80) ? "Open-Meteo" : "每4小时");
 }
-#include <HTTPClient.h>
 #include <cJSON.h>
 #include <esp_http_client.h>
 #include <esp_crt_bundle.h>
@@ -825,23 +849,29 @@ bool getWeather()
         snprintf(candidate.location, sizeof(candidate.location), "%s", city.c_str());
     const bool updated = fetchOpenMeteo(candidate, country);
     if (!updated) {
-        if (strcmp(candidate.location, previous.location) == 0) {
-            memcpy(candidate.hour_time, previous.hour_time, sizeof(candidate.hour_time));
-            memcpy(candidate.hour_code, previous.hour_code, sizeof(candidate.hour_code));
-            memcpy(candidate.hour_temperature, previous.hour_temperature, sizeof(candidate.hour_temperature));
-        }
         return false;
     }
+    const time_t weatherTime = currentWeatherEpoch();
+    bool updatedTimestamp = false;
     portENTER_CRITICAL(&weatherDataMux);
     weatherData = candidate;
+    if (weatherTime >= WEATHER_MIN_VALID_EPOCH) {
+        weatherLastSuccess = weatherTime;
+        weatherLastSuccessEstimated = false;
+        updatedTimestamp = true;
+    }
     ++weatherHomeDataRevision;
     portEXIT_CRITICAL(&weatherDataMux);
+    if (updatedTimestamp) {
+        saveWeatherTimestamp(weatherTime, false);
+        ESP_LOGI("WeatherOM", "timestamp updated: %lld", (long long)weatherTime);
+    } else {
+        ESP_LOGW("WeatherOM", "weather updated without valid clock");
+    }
     return true;
 }
 
-static uint32_t last_millis = 0;
 static uint32_t last_age_refresh = 0;
-uint8_t weather_update_cnt = 0;
 static volatile bool homeWeatherServiceActive = false;
 static volatile bool homeWeatherFetchInProgress = false;
 static TaskHandle_t homeWeatherServiceTask = nullptr;
@@ -932,16 +962,9 @@ static void homeWeatherServiceTaskEntry(void *)
             homeWeatherFetchInProgress = true;
             city = app_settings_save.weather_city;
             if (getWeather()) {
-                const time_t weatherTime = currentWeatherEpoch();
-                if (weatherTime >= WEATHER_MIN_VALID_EPOCH) {
-                    weatherLastSuccess = weatherTime;
-                    weatherLastSuccessEstimated = false;
-                    saveWeatherTimestamp();
-                }
                 saveWeatherCache();
                 loadWeather = true;
                 weatherRefreshInterval = 10UL * 60 * 1000;
-                last_millis = millis();
             }
             homeWeatherFetchInProgress = false;
         }
@@ -1037,23 +1060,6 @@ void AppWeather::setup()
     // so the loop above never needs to fetch synchronously.
     weatherHomeServiceSetActive(true);
 }
-static bool connectToWiFi()
-{
-    if (WiFi.status() != WL_CONNECTED)
-    {
-        GUI::toast(_tr(I18N_ID_CONNECTING));
-        WiFi.begin();
-        if (WiFi.waitForConnectResult(6000) == WL_CONNECTED) {
-            if (hal.NTPSync()) {
-                hal.time_sync = true;
-            }
-        } else {
-            GUI::toast(_tr(I18N_ID_CONNECT_FAILED));
-            return false;
-        }
-    }
-    return true;
-}
 void AppWeather::loop()
 {
     if (lbl_weather_age && millis() - last_age_refresh >= 60000) {
@@ -1086,7 +1092,10 @@ void AppWeather::loop()
 
 void AppWeather::destroy()
 {
+    weatherHomeServiceSetActive(false);
+    hal.LOCKLV();
     atmosphereDetach();
+    hal.UNLOCKLV();
     if (hal.server_started == false)
         WiFi.disconnect(true);
 }
